@@ -7,13 +7,12 @@ from flask_jwt_extended import (
     JWTManager, create_access_token, jwt_required, get_jwt_identity
 )
 from werkzeug.security import generate_password_hash, check_password_hash
-from werkzeug.utils import secure_filename
 from dotenv import load_dotenv
 import pymysql
 
-# -----------------------------
+# -------------------------------------------------------
 # INITIAL SETUP
-# -----------------------------
+# -------------------------------------------------------
 load_dotenv()
 
 app = Flask(__name__)
@@ -24,30 +23,28 @@ DB_USER = "root"
 DB_PASS = "mysql_password"
 DB_NAME = "event_management"
 
-# Auto-create DB
+# Auto-create database
 try:
     conn = pymysql.connect(host=DB_HOST, user=DB_USER, password=DB_PASS)
-    with conn.cursor() as cursor:
-        cursor.execute(f"CREATE DATABASE IF NOT EXISTS {DB_NAME}")
+    with conn.cursor() as cur:
+        cur.execute(f"CREATE DATABASE IF NOT EXISTS {DB_NAME}")
     conn.commit()
     conn.close()
 except Exception as e:
-    print("Failed creating DB:", e)
+    print("DB creation error:", e)
 
 app.config["SQLALCHEMY_DATABASE_URI"] = (
     f"mysql+pymysql://{DB_USER}:{DB_PASS}@{DB_HOST}/{DB_NAME}"
 )
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
-app.config["JWT_SECRET_KEY"] = os.getenv("JWT_SECRET", "supersecret123")
-app.config["UPLOAD_FOLDER"] = "uploads"
-os.makedirs("uploads", exist_ok=True)
+app.config["JWT_SECRET_KEY"] = "supersecret123"
 
 db = SQLAlchemy(app)
 jwt = JWTManager(app)
 
-# -----------------------------
+# -------------------------------------------------------
 # MODELS
-# -----------------------------
+# -------------------------------------------------------
 
 class User(db.Model):
     id = db.Column(db.Integer, primary_key=True)
@@ -67,9 +64,8 @@ class Event(db.Model):
     end_datetime = db.Column(db.DateTime)
     venue = db.Column(db.String(200))
     capacity = db.Column(db.Integer)
-    price = db.Column(db.Numeric(10, 2))
+    price = db.Column(db.Numeric(10,2))
     status = db.Column(db.Enum("draft", "published", "cancelled"), default="draft")
-    image_url = db.Column(db.String(255))
     created_by = db.Column(db.Integer, db.ForeignKey("user.id"))
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
@@ -79,7 +75,7 @@ class Enrollment(db.Model):
     event_id = db.Column(db.Integer, db.ForeignKey("event.id"))
     user_id = db.Column(db.Integer, db.ForeignKey("user.id"))
     applied_at = db.Column(db.DateTime, default=datetime.utcnow)
-    status = db.Column(db.Enum("pending", "approved", "rejected", "cancelled"), default="pending")
+    status = db.Column(db.Enum("pending","approved","rejected","cancelled"), default="pending")
 
 
 class Facility(db.Model):
@@ -96,27 +92,27 @@ class FacilityBooking(db.Model):
     user_id = db.Column(db.Integer, db.ForeignKey("user.id"))
     start_datetime = db.Column(db.DateTime)
     end_datetime = db.Column(db.DateTime)
-    status = db.Column(db.Enum("pending", "approved", "rejected", "cancelled"), default="pending")
+    status = db.Column(db.Enum("pending","approved","rejected","cancelled"), default="pending")
 
 
 class Notification(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer)
-    title = db.Column(db.String(200))
+    title = db.Column(db.String(150))
     message = db.Column(db.Text)
     is_read = db.Column(db.Boolean, default=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
-# -----------------------------
+# -------------------------------------------------------
 # AUTH ROUTES
-# -----------------------------
+# -------------------------------------------------------
 
 @app.post("/api/auth/signup")
 def signup():
-    data = request.get_json(silent=True) or request.form.to_dict()
+    data = request.get_json()
     if not data:
-        return jsonify({"msg": "Invalid payload"}), 400
+        return jsonify({"msg": "Invalid JSON"}), 400
 
     if User.query.filter_by(email=data["email"]).first():
         return jsonify({"msg": "Email already exists"}), 400
@@ -126,7 +122,7 @@ def signup():
         email=data["email"],
         password_hash=generate_password_hash(data["password"]),
         role=data["role"],
-        dept=data.get("dept"),
+        dept=data.get("dept")
     )
     db.session.add(user)
     db.session.commit()
@@ -136,18 +132,16 @@ def signup():
 
 @app.post("/api/auth/login")
 def login():
-    data = request.get_json(silent=True)
+    data = request.get_json()
     if not data:
-        return jsonify({"msg": "Invalid payload"}), 400
+        return jsonify({"msg": "Invalid JSON"}), 400
 
     user = User.query.filter_by(email=data["email"]).first()
     if not user or not check_password_hash(user.password_hash, data["password"]):
         return jsonify({"msg": "Invalid credentials"}), 401
 
-    token = create_access_token(
-        identity={"id": user.id, "role": user.role},
-        expires_delta=timedelta(hours=12),
-    )
+    token = create_access_token(identity={"id": user.id, "role": user.role},
+                                expires_delta=timedelta(hours=12))
 
     return jsonify({
         "access_token": token,
@@ -179,12 +173,52 @@ def logout():
     return jsonify({"msg": "Logged out"})
 
 
-# -----------------------------
-# EVENTS
-# -----------------------------
+# -------------------------------------------------------
+# EVENTS (JSON ONLY)
+# -------------------------------------------------------
+
+@app.post("/api/events")
+@jwt_required()
+def create_event():
+    data = request.get_json()
+
+    if not data:
+        return jsonify({"msg": "Invalid JSON"}), 400
+
+    required = [
+        "title", "description",
+        "startDateTime", "endDateTime",
+        "venue", "capacity", "price", "status"
+    ]
+
+    for field in required:
+        if field not in data:
+            return jsonify({"msg": f"Missing field: {field}"}), 422
+
+    try:
+        e = Event(
+            title=data["title"],
+            description=data["description"],
+            start_datetime=datetime.fromisoformat(data["startDateTime"]),
+            end_datetime=datetime.fromisoformat(data["endDateTime"]),
+            venue=data["venue"],
+            capacity=int(data["capacity"]),
+            price=float(data["price"]),
+            status=data["status"].lower(),
+            created_by=get_jwt_identity()["id"],
+        )
+        db.session.add(e)
+        db.session.commit()
+
+        return jsonify({"msg": "Event created", "event_id": e.id}), 201
+
+    except Exception as ex:
+        print("EVENT ERROR:", ex)
+        return jsonify({"msg": "Server error creating event"}), 500
+
 
 @app.get("/api/events")
-def get_events():
+def list_events():
     events = Event.query.all()
     out = []
     for e in events:
@@ -196,47 +230,11 @@ def get_events():
             "end_datetime": e.end_datetime.isoformat(),
             "venue": e.venue,
             "capacity": e.capacity,
-            "price": str(e.price),
+            "price": float(e.price),
             "status": e.status,
-            "image_url": f"/uploads/{e.image_url}" if e.image_url else None,
+            "created_by": e.created_by
         })
     return jsonify({"events": out})
-
-
-@app.post("/api/events")
-@jwt_required()
-def create_event():
-    data = request.get_json(silent=True) or request.form.to_dict()
-    f = request.files.get("file")
-
-    filename = None
-    if f:
-        filename = secure_filename(f.filename)
-        f.save(os.path.join("uploads", filename))
-
-    event = Event(
-        title=data["title"],
-        description=data["description"],
-        start_datetime=datetime.fromisoformat(data["start_datetime"]),
-        end_datetime=datetime.fromisoformat(data["end_datetime"]),
-        venue=data["venue"],
-        capacity=data["capacity"],
-        price=data["price"],
-        status="published",
-        image_url=filename,
-        created_by=get_jwt_identity()["id"],
-    )
-    db.session.add(event)
-    db.session.commit()
-    return jsonify({"msg": "Event created"}), 201
-
-
-@app.post("/api/events/<int:event_id>/image")
-def upload_event_image(event_id):
-    f = request.files["file"]
-    filename = secure_filename(f.filename)
-    f.save(os.path.join("uploads", filename))
-    return jsonify({"image_url": filename})
 
 
 @app.get("/api/events/<int:event_id>")
@@ -250,55 +248,48 @@ def get_event(event_id):
         "end_datetime": e.end_datetime.isoformat(),
         "venue": e.venue,
         "capacity": e.capacity,
-        "price": str(e.price),
-        "status": e.status,
-        "image_url": f"/uploads/{e.image_url}" if e.image_url else None,
+        "price": float(e.price),
+        "status": e.status
     }})
 
 
-# -----------------------------
+# -------------------------------------------------------
 # ENROLLMENTS
-# -----------------------------
+# -------------------------------------------------------
 
 @app.post("/api/enrollments")
 @jwt_required()
 def create_enrollment():
     data = request.get_json()
-    enroll = Enrollment(
+    e = Enrollment(
         event_id=data["event_id"],
-        user_id=get_jwt_identity()["id"],
+        user_id=get_jwt_identity()["id"]
     )
-    db.session.add(enroll)
+    db.session.add(e)
     db.session.commit()
     return jsonify({"msg": "Enrollment created"}), 201
 
 
-@app.post("/api/enrollments/approve")
-@jwt_required()
-def approve_enrollment():
-    data = request.get_json()
-    enroll = Enrollment.query.get(data["enrollment_id"])
-    enroll.status = data["status"]
-    db.session.commit()
-    return jsonify({"msg": "Updated"})
-
-
 @app.get("/api/enrollments")
-def list_enrollments():
+def get_enrollments():
     enrolls = Enrollment.query.all()
-    out = [{"id": e.id, "event_id": e.event_id, "status": e.status} for e in enrolls]
-    return jsonify({"enrollments": out})
+    return jsonify({"enrollments": [
+        {"id": e.id, "event_id": e.event_id, "status": e.status}
+        for e in enrolls
+    ]})
 
 
-# -----------------------------
+# -------------------------------------------------------
 # FACILITIES
-# -----------------------------
+# -------------------------------------------------------
 
 @app.get("/api/facilities")
-def get_facilities():
+def list_facilities():
     facs = Facility.query.all()
-    out = [{"id": f.id, "name": f.name, "location": f.location} for f in facs]
-    return jsonify({"facilities": out})
+    return jsonify({"facilities": [
+        {"id": f.id, "name": f.name, "location": f.location}
+        for f in facs
+    ]})
 
 
 @app.post("/api/facilities")
@@ -307,68 +298,59 @@ def create_facility():
     data = request.get_json()
     f = Facility(
         name=data["name"],
-        description=data["description"],
+        description=data.get("description"),
         capacity=data["capacity"],
-        location=data["location"],
+        location=data["location"]
     )
     db.session.add(f)
     db.session.commit()
     return jsonify({"msg": "Facility created"}), 201
 
 
-# -----------------------------
-# BOOKINGS
-# -----------------------------
+# -------------------------------------------------------
+# BOOKINGS (JSON ONLY)
+# -------------------------------------------------------
 
 @app.post("/api/facility-bookings")
 @jwt_required()
-def book_facility():
+def create_booking():
     data = request.get_json()
-    b = FacilityBooking(
+    booking = FacilityBooking(
         facility_id=data["facility_id"],
         user_id=get_jwt_identity()["id"],
-        start_datetime=datetime.fromisoformat(data["start_datetime"]),
-        end_datetime=datetime.fromisoformat(data["end_datetime"]),
+        start_datetime=datetime.fromisoformat(data["startDateTime"]),
+        end_datetime=datetime.fromisoformat(data["endDateTime"]),
     )
-    db.session.add(b)
+    db.session.add(booking)
     db.session.commit()
-    return jsonify({"msg": "Booking created"})
+    return jsonify({"msg": "Booking created"}), 201
 
 
-# -----------------------------
+# -------------------------------------------------------
 # NOTIFICATIONS
-# -----------------------------
+# -------------------------------------------------------
 
 @app.get("/api/notifications")
 @jwt_required()
-def get_notifications():
+def list_notifications():
     notes = Notification.query.all()
     return jsonify({"notifications": [
         {"id": n.id, "title": n.title, "message": n.message} for n in notes
     ]})
 
 
-# -----------------------------
-# CHATBOT
-# -----------------------------
+# -------------------------------------------------------
+# CHATBOT (placeholder)
+# -------------------------------------------------------
 
 @app.post("/api/chat")
 def chat():
     data = request.get_json()
     return jsonify({"reply": f"You said: {data.get('message')}"})
 
-# -----------------------------
-# FILE SERVER
-# -----------------------------
-
-@app.get("/uploads/<filename>")
-def serve_upload(filename):
-    return send_from_directory("uploads", filename)
-
-
-# -----------------------------
-# START
-# -----------------------------
+# -------------------------------------------------------
+# START SERVER
+# -------------------------------------------------------
 
 if __name__ == "__main__":
     with app.app_context():

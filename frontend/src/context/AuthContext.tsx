@@ -19,7 +19,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
-    // Check for existing session on mount
+    // Restore session on mount
     const initAuth = async () => {
       const token = localStorage.getItem('token');
       const storedUser = localStorage.getItem('user');
@@ -27,8 +27,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       if (token && storedUser) {
         try {
           setUser(JSON.parse(storedUser));
-        } catch (error) {
-          console.error('Failed to parse stored user:', error);
+        } catch (err) {
+          console.error('Failed to parse stored user:', err);
           localStorage.removeItem('token');
           localStorage.removeItem('user');
         }
@@ -40,12 +40,20 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     initAuth();
   }, []);
 
+  // ------------------------------
+  // LOGIN
+  // ------------------------------
   const login = async (credentials: LoginRequest) => {
     try {
       const response = await authService.login(credentials);
-      setUser(response.user);
-      localStorage.setItem('token', response.token);
-      localStorage.setItem('user', JSON.stringify(response.user));
+
+      const token = response.access_token; // IMPORTANT FIX
+      const user = response.user;
+
+      localStorage.setItem('token', token);
+      localStorage.setItem('user', JSON.stringify(user));
+      setUser(user);
+
       toast.success('Logged in successfully!');
     } catch (error) {
       console.error('Login failed:', error);
@@ -53,28 +61,32 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
   };
 
+  // ------------------------------
+  // SIGNUP (does NOT return token)
+  // ------------------------------
   const signup = async (data: SignupRequest) => {
     try {
-      const response = await authService.signup(data);
-      setUser(response.user);
-      localStorage.setItem('token', response.token);
-      localStorage.setItem('user', JSON.stringify(response.user));
-      toast.success('Account created successfully!');
+      await authService.signup(data);
+
+      toast.success('Account created! Please log in.');
     } catch (error) {
       console.error('Signup failed:', error);
       throw error;
     }
   };
 
+  // ------------------------------
+  // LOGOUT
+  // ------------------------------
   const logout = async () => {
     try {
       await authService.logout();
     } catch (error) {
       console.error('Logout failed:', error);
     } finally {
-      setUser(null);
       localStorage.removeItem('token');
       localStorage.removeItem('user');
+      setUser(null);
       toast.success('Logged out successfully!');
     }
   };
@@ -93,8 +105,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
 export const useAuth = () => {
   const context = useContext(AuthContext);
-  if (context === undefined) {
-    throw new Error('useAuth must be used within an AuthProvider');
-  }
+  if (!context) throw new Error('useAuth must be used within an AuthProvider');
   return context;
 };
